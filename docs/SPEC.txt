@@ -1,0 +1,727 @@
+================================================================================
+                RECONHIVE: BUG BOUNTY RECON + HELPER WEB TOOL
+                          Full Project Specification
+================================================================================
+Version : 0.2 (draft for editing)
+Date    : 2026-12-18
+Owner   : Arittro
+Repo    : github.com/Arittroskr32/ReconHive
+
+How to read this file
+- Sections 1 to 10 describe WHAT the tool does.
+- Sections 11 to 15 describe HOW it is built (stack, API, data formats).
+- Sections 16 to 19 are roadmap, acceptance tests, and open questions.
+- Lines starting with [EDIT] are decisions I made for you. Change them freely.
+- Lines starting with [NEW] are my own additions beyond your draft.
+
+
+================================================================================
+1. OVERVIEW
+================================================================================
+ReconHive is a local-first web app that helps with authorized bug bounty
+recon. It runs on your own machine, never on a public server.
+
+Core idea:
+  1. You run ./run.sh. A local server starts and your browser opens.
+  2. You create a project (name, notes, in-scope, out-of-scope, headers).
+  3. ReconHive runs a small set of proven recon tools, one by one.
+     You press "Run" on each stage (or "Run all" to chain them).
+  4. Every result is saved as plain files in a project folder.
+  5. Beside every tool there is an AI-Assistant Note panel. It gives you a
+     ready prompt for Claude Code CLI, and shows the analysis that Claude
+     writes back into the note file.
+  6. You can export any project as a .zip and import it again later.
+
+Design rules (keep these in mind for every feature):
+  - Simple over clever. Few tools, each one well integrated.
+  - Plain files on disk. No database. Everything is readable by you and by
+    Claude Code CLI.
+  - Scope safety first. Nothing out of scope is ever sent to an active tool.
+  - You stay in control. Nothing runs without you pressing a button.
+
+
+================================================================================
+2. GOALS AND NON-GOALS
+================================================================================
+Goals
+  - Go from "new program" to "organized recon + first AI triage" in minutes.
+  - Never scan an out-of-scope asset by accident.
+  - Make every output easy to feed to Claude Code CLI.
+  - Keep a clean, portable record per program (export / import).
+
+Non-goals (on purpose, to keep it small)
+  - Not a full vulnerability scanner or exploitation framework.
+  - No multi-user accounts, no cloud hosting, no login system.
+  - No automatic report submission to HackerOne / Bugcrowd / others.
+  - No built-in LLM API keys. AI work goes through your own Claude Code CLI.
+
+
+================================================================================
+3. LAUNCH: run.sh
+================================================================================
+Usage
+  ./run.sh                 start on http://127.0.0.1:8080 and open browser
+  ./run.sh --port 9000     use another port
+  ./run.sh --no-browser    start server only (useful on a VPS over SSH tunnel)
+  ./run.sh --check         only check dependencies, then exit
+  ./run.sh --install-tools [NEW] try to install missing Go tools (asks first)
+
+What run.sh does, in order
+  1. Check Python 3.10+ exists.
+  2. Create a virtualenv in ./.venv on first run and install
+     requirements.txt (FastAPI, uvicorn, etc).
+  3. Check each recon tool with `command -v <tool>` and print a table:
+        subfinder   OK     v2.x
+        httpx       OK     v1.x
+        katana      MISSING  -> go install ...
+     Missing tools DO NOT stop the app. Their stage shows "Tool missing" in
+     the UI with the install command.
+  4. Warn if `httpx` on PATH is the Python httpx CLI and not ProjectDiscovery
+     httpx (common clash). [NEW] Check with `httpx -version` output.
+  5. Check `claude` CLI exists (optional, only needed for "Run with Claude").
+  6. Start the server bound to 127.0.0.1 ONLY (never 0.0.0.0).
+  7. Open the browser (xdg-open on Linux, open on macOS, wslview on WSL).
+  8. Ctrl+C stops the server and kills any running tool processes.
+
+[EDIT] Supported OS: Linux, macOS, WSL. Windows native is out of scope.
+
+
+================================================================================
+4. PROJECT MANAGEMENT (LANDING PAGE)
+================================================================================
+Landing page shows:
+  [+ New Project]   opens the create wizard
+  [Import Project]  upload a .zip exported by ReconHive
+  Recent Projects   table: name, created, last run, stage progress (e.g. 3/6),
+                    number of findings, buttons [Open] [Export] [Delete]
+
+Create New Project (wizard, one page)
+  - Project name (required). Allowed chars: a-z 0-9 - _ . Used as folder name.
+  - Platform (optional dropdown) [NEW]: HackerOne, Bugcrowd, Intigriti,
+    YesWeHack, Private, Other.
+  - Program URL (optional) [NEW]: link to the program policy page.
+  - Short description / notes (optional, markdown): rules, payouts, special
+    testing instructions.
+  - In-scope targets (required): textarea, one per line or comma-separated.
+  - Out-of-scope targets (optional): same format.
+  - Custom headers (optional): one per line, "Name: value".
+      e.g.  X-Bug-Bounty: arittro
+            User-Agent: Mozilla/5.0 ... (bugbounty-arittro)
+  - Rate limit (optional) [NEW]: requests per second, default 10.
+  - [Preview scope] button: shows how each line was parsed (see section 5)
+    before saving. Lines that could not be parsed are shown in red.
+
+Import
+  - Accepts a .zip made by Export.
+  - Validates that project.json exists and is valid.
+  - If a project with the same name exists, ask: Overwrite / Import as copy
+    (name-2) / Cancel.
+  - [NEW] Security: reject zip entries with absolute paths or "../" (zip-slip),
+    and cap total extracted size (default 2 GB).
+
+Export
+  - Creates <project>_<YYYYMMDD-HHMM>.zip with the whole project folder.
+  - Option checkbox: "Exclude raw large files" (e.g. all_urls.txt over 50 MB).
+  - [NEW] Option checkbox: "Strip custom headers" (headers may contain
+    tokens or cookies you do not want to share).
+
+Delete
+  - Requires typing the project name to confirm.
+
+
+================================================================================
+5. SCOPE ENGINE (MOST IMPORTANT PART)
+================================================================================
+Every target line is parsed into one rule. Supported formats:
+
+  Input line                       Rule type      Matches
+  -------------------------------  -------------  -------------------------------
+  *.example.com                    WILDCARD       a.example.com, x.y.example.com
+                                                  (NOT example.com itself) [EDIT]
+  example.com                      DOMAIN         example.com only [EDIT]
+  api.example.com                  DOMAIN         api.example.com only
+  https://api.example.com/v1       URL_PREFIX     that host + path starting /v1
+  https://app.example.com          URL_PREFIX     that host, any path
+  10.0.0.0/24 , 1.2.3.4            IP / CIDR      those IPs (for naabu only)
+  *.example.*  (rare)              WILDCARD_TLD   [EDIT] not supported in v1,
+                                                  shown as an error in preview
+
+Normalisation before matching
+  - Lowercase, trim spaces, remove trailing dots and trailing "/".
+  - Remove default ports (:80 for http, :443 for https).
+  - Convert IDN / unicode domains to punycode.
+  - Strip "http://" / "https://" when comparing hosts.
+
+Decision logic (deny by default)
+  1. If the asset matches ANY out-of-scope rule  -> OUT (blocked)
+  2. Else if it matches ANY in-scope rule        -> IN
+  3. Else                                        -> OUT (unknown = blocked)
+  Out-of-scope always wins over in-scope.
+  Example: in = *.example.com, out = *.dev.example.com
+           a.dev.example.com -> OUT, api.example.com -> IN.
+
+Where the filter is applied
+  - Before writing every stage output file (only in-scope lines are kept).
+  - Before passing any input to an active tool (httpx, katana, naabu, nuclei,
+    ffuf). This is a second check, even if the file was already filtered.
+  - Filtered-out lines are NOT deleted silently. They are saved in
+    <stage>/_filtered_out.txt so you can review them. [NEW]
+
+What feeds what
+  - WILDCARD rules -> root domain is passed to subfinder / gau.
+  - DOMAIN and URL_PREFIX rules -> passed straight to httpx (skip subfinder).
+  - [EDIT] A plain "example.com" in scope does NOT mean subdomains are in
+    scope. Subfinder only runs on wildcard rules. A toggle in project
+    settings, "Treat root domains as wildcard", can change this.
+
+Scope tester [NEW]
+  - Small input box in the project page: paste any URL/host, it answers
+    IN / OUT and which rule matched. Very useful during manual testing.
+
+The scope engine must have unit tests (see section 17).
+
+
+================================================================================
+6. RECON PIPELINE (ESSENTIAL TOOLS ONLY)
+================================================================================
+Seven stages. Each stage is a card in the UI with:
+  - status badge: Pending | Ready | Running | Done | Error | Skipped |
+                  Tool missing
+  - command preview (editable flags, see 9.5)
+  - [Run] [Stop] [Re-run] [View output] buttons
+  - live log panel
+  - result counts (e.g. "412 subdomains, 37 new")
+  - AI-Assistant Note panel (section 7)
+
+"Run all" runs stages 1 to 6 in order and stops on the first Error.
+Stage 7 (ffuf) is never part of "Run all".
+
+All active tools receive: custom headers, rate limit, and a timeout.
+
+--------------------------------------------------------------------------------
+Stage 1: Subdomain enumeration (passive)
+--------------------------------------------------------------------------------
+  Tool    : subfinder
+  Input   : root domains from WILDCARD rules
+  Command : subfinder -dL roots.txt -all -silent -o raw_subfinder.txt
+  Post    : dedupe, lowercase, scope filter
+  Output  : 01_subdomains/subdomains.txt
+  Note    : API keys go in ~/.config/subfinder/provider-config.yaml.
+            The UI shows a hint if no provider config is found. [NEW]
+
+--------------------------------------------------------------------------------
+Stage 2: Live hosts + tech detection
+--------------------------------------------------------------------------------
+  Tool    : httpx (ProjectDiscovery)
+  Input   : 01_subdomains/subdomains.txt + DOMAIN rules + URL_PREFIX rules
+  Command : httpx -l input.txt -sc -title -td -server -cl -ip -cname
+                  -follow-redirects -json -o live_hosts.json
+                  -rl <rate> -H "<header>" ...
+  Post    : build live_hosts.txt (one URL per line) from the JSON
+  Output  : 02_live_hosts/live_hosts.txt
+            02_live_hosts/live_hosts.json
+  UI      : sortable table (URL, status, title, tech, server, length, IP)
+            with a "Tested" checkbox per row (manual triage tracker).
+
+--------------------------------------------------------------------------------
+Stage 3: URL and endpoint discovery
+--------------------------------------------------------------------------------
+  Tools   : gau (passive, archives) + katana (active crawl)
+  Input   : gau  <- in-scope root domains / hosts
+            katana <- 02_live_hosts/live_hosts.txt
+  Commands: gau --subs --threads 5 --o raw_gau.txt < roots.txt
+            katana -list live_hosts.txt -d 2 -jc -kf all -silent
+                   -rl <rate> -H "<header>" -o raw_katana.txt
+  Post    : merge, dedupe, scope filter, drop static junk
+            (.png .jpg .gif .svg .woff .css .ico etc) into a separate file
+  Output  : 03_urls/all_urls.txt
+            03_urls/_static_dropped.txt
+  [EDIT] gau was chosen over waybackurls because it covers more sources.
+
+--------------------------------------------------------------------------------
+Stage 4: URL triage (built-in, no external tool) [NEW]
+--------------------------------------------------------------------------------
+  This is pure Python inside ReconHive. It splits all_urls.txt into small,
+  useful lists so you (and Claude) do not have to read 100k lines.
+  Output folder: 04_url_triage/
+    params.txt          URLs with query parameters, one per unique
+                        (host + path + param names)
+    js_files.txt        .js URLs (good for secrets / endpoints review)
+    api_endpoints.txt   paths containing /api/, /v1/, /graphql, /rest/ ...
+    interesting.txt     admin, login, debug, swagger, actuator, .env, backup,
+                        .git, upload, redirect=, url=, next=, callback= ...
+    param_names.txt     unique parameter names with counts (for wordlists)
+    by_bug_class.txt    [EDIT] simple pattern tags:
+                          ssrf/redirect -> url=, uri=, dest=, redirect=, next=
+                          idor          -> id=, user_id=, account=, order=
+                          lfi           -> file=, path=, page=, template=
+                          xss           -> q=, search=, query=, s=
+  The keyword lists are editable in settings (config/keywords.yaml).
+
+--------------------------------------------------------------------------------
+Stage 5: Port scan (top ports)
+--------------------------------------------------------------------------------
+  Tool    : naabu
+  Input   : hosts from subdomains.txt + IP/CIDR rules
+  Command : naabu -list hosts.txt -top-ports 100 -rate <rate*10>
+                  -silent -o open_ports.txt
+  Output  : 05_ports/open_ports.txt  (host:port)
+  [EDIT] Default is top 100 ports. Settings can switch to top 1000.
+  [EDIT] Skipped by default if the program forbids port scanning. The project
+         has a checkbox "Port scanning allowed" (default OFF). Stage shows
+         "Skipped (not allowed)" when off.
+  Note    : SYN scan needs root. ReconHive uses CONNECT scan (-scan-type c)
+            unless run as root.
+
+--------------------------------------------------------------------------------
+Stage 6: Vulnerability / misconfig scan
+--------------------------------------------------------------------------------
+  Tool    : nuclei
+  Input   : 02_live_hosts/live_hosts.txt
+  Command : nuclei -l live_hosts.txt -severity medium,high,critical
+                   -tags exposure,misconfig,takeover,cve,default-login
+                   -rl <rate> -H "<header>" -jsonl -o nuclei.jsonl
+  Post    : also write a readable nuclei_results.txt
+  Output  : 06_nuclei/nuclei_results.txt
+            06_nuclei/nuclei.jsonl
+  UI      : table grouped by severity, with template id, host, matched-at.
+            Button per row: "Send to findings" (creates a finding draft).
+  Note    : run `nuclei -update-templates` from the settings page.
+
+--------------------------------------------------------------------------------
+Stage 7 (optional, manual only): Content discovery
+--------------------------------------------------------------------------------
+  Tool    : ffuf
+  Input   : ONE host you pick from the live hosts table (not all hosts)
+  Command : ffuf -u https://host/FUZZ -w <wordlist> -mc 200,204,301,302,
+                 307,401,403 -ac -rate <rate> -H "<header>" -of json
+                 -o ffuf_<host>.json
+  Output  : 07_content/ffuf_<host>.json
+  Wordlist: path set in settings (e.g. SecLists raft-small-words.txt).
+
+Things I removed on purpose to keep it simple
+  - amass (slow, overlaps with subfinder)
+  - dnsx (httpx already resolves)
+  - waybackurls (gau covers it)
+  - nmap (naabu is enough for recon; run nmap yourself on specific ports)
+  - screenshots / gowitness. [EDIT] Could be a v2 stage, see section 18.
+
+
+================================================================================
+7. AI-ASSISTANT NOTE PANEL (CLAUDE CODE CLI)
+================================================================================
+Every stage has a split view: tool output on the left, AI note on the right.
+
+7.1 The note
+  - Markdown editor with preview toggle.
+  - Auto-saves 1 second after you stop typing to
+    ai_notes/<NN>_<stage>_note.md
+  - The file has two sections so you and Claude do not overwrite each other:
+        ## My notes
+        (your text)
+        ## Claude analysis
+        (Claude writes here)
+    [NEW] When Claude edits the file, your section is kept.
+
+7.2 "Copy Claude prompt" button
+  - Builds a prompt from a template + project data and copies it.
+  - Uses RELATIVE paths and assumes you run `claude` from the ReconHive
+    folder. A small line under the button says:
+        cd ~/ReconHive && claude
+  - Example (live hosts):
+
+    You are helping with an AUTHORIZED bug bounty program.
+    Project: acme (HackerOne). Scope rules: projects/acme/project.json
+    (in_scope / out_of_scope). Never suggest testing anything out of scope.
+
+    Read projects/acme/02_live_hosts/live_hosts.json.
+    1. Rank the top 10 hosts by attack surface. Explain why for each.
+    2. Flag admin panels, APIs, dev/staging/test envs, old or unusual tech,
+       and default pages.
+    3. For each top host, suggest 2-3 concrete manual tests.
+    Write your answer under "## Claude analysis" in
+    projects/acme/ai_notes/02_live_hosts_note.md. Keep "## My notes" as is.
+
+7.3 Prompt templates per stage (editable in config/prompts/*.md)
+  01 Subdomains : naming patterns (dev, stage, internal, vpn, s3, jira),
+                  possible takeover candidates (CNAME to unclaimed services),
+                  groups of related hosts.
+  02 Live hosts : rank top 10 by attack surface, odd status codes (401/403
+                  bypass candidates), tech with known issues.
+  03 URLs       : endpoints and patterns worth manual testing.
+  04 URL triage : parameters likely vulnerable to IDOR, SSRF, open redirect,
+                  XSS, LFI. Give example test payload ideas per parameter.
+                  Review js_files.txt list for files worth downloading.
+  05 Ports      : non-standard services worth a look (admin ports, dbs,
+                  dev servers like 3000/5000/8000/8080/9200).
+  06 Nuclei     : triage each finding: likely real or false positive, how
+                  to verify manually, real impact, rough severity.
+  07 ffuf       : interesting paths, what to check on each.
+  Master        : read all notes and write master_report.md: top 5 leads,
+                  what to test next, open questions.
+
+7.4 "Reload note" + auto refresh
+  - The server watches ai_notes/ for changes (watchdog library) and pushes
+    an update to the browser over SSE. The note refreshes by itself.
+  - If you are typing when a change arrives, show "Note changed on disk.
+    [Load] [Keep mine]" instead of overwriting.
+
+7.5 "Run with Claude" button (optional, OFF by default)
+  - Runs:  claude -p "<prompt>" --allowedTools "Read,Edit,Write"
+    from the ReconHive folder, streams output into the panel.
+  - [NEW] Only Read/Edit/Write tools are allowed. Claude cannot run shell
+    commands or reach the network from this button. You can still use the
+    full CLI yourself in your terminal.
+  - Shows a Stop button. One Claude run at a time per project.
+
+7.6 Master report
+  - Separate tab "Report" showing ai_notes/master_report.md with the
+    master prompt button.
+
+7.7 Large files [NEW]
+  - If an output file is over ~2 MB, the prompt tells Claude to use the
+    triage files first (stage 4) or to grep, instead of reading everything.
+
+
+================================================================================
+8. FINDINGS (MANUAL WORK AREA)
+================================================================================
+[NEW] A simple "Findings" tab, because recon is only useful if it leads to
+bugs you can track.
+  - List of findings: title, host, severity (info/low/med/high/crit),
+    status (idea, testing, confirmed, reported, duplicate, n/a, resolved),
+    created date.
+  - Each finding = findings/<id>_<slug>/ folder with:
+        finding.md       description, steps to reproduce, impact, PoC
+        attachments/     screenshots, requests (upload from UI)
+  - finding.md starts from a report template (config/report_template.md)
+    with the standard sections: Summary, Steps to reproduce, Impact,
+    Affected asset, Remediation.
+  - "Copy Claude prompt" here too: "Review this finding draft, improve
+    clarity, check impact claims, keep it factual."
+  - Nuclei rows and live host rows can create a finding draft in one click.
+
+
+================================================================================
+9. EXTRA FEATURES (MY RECOMMENDATIONS)
+================================================================================
+9.1 Rate limit and Stop
+  - One global rate limit per project, passed to every active tool.
+  - Stop button sends SIGTERM to the whole process group, then SIGKILL
+    after 5 seconds.
+  - [EDIT] No "pause". Most tools cannot really pause. Stop + Re-run is
+    simpler and honest.
+
+9.2 Keyword highlighter
+  - Highlights words from config/keywords.yaml in every output view:
+    admin, api, swagger, graphql, staging, dev, test, internal, debug,
+    jenkins, jira, gitlab, grafana, kibana, s3, backup, token, key, secret,
+    redirect=, url=, next=, callback=, file=, id=
+  - Filter toggle: "show only highlighted lines".
+
+9.3 Status tracker and checklist
+  - Stage badges (section 6).
+  - "Tested" checkbox on each live host, saved in project.json.
+  - Progress bar on landing page: stages done + hosts tested.
+
+9.4 Diff on re-run
+  - Before a stage re-runs, the old output is copied to
+    <stage>/history/<timestamp>_<file>.
+  - After the run, new lines are saved to <stage>/new_since_last.txt and
+    shown with a "NEW" badge in the UI. Count shown on the stage card.
+  - New subdomains / new live hosts = best low-hanging fruit.
+
+9.5 Command preview and edit
+  - Each stage shows the exact command before running.
+  - You can edit extra flags in a text box. Saved per project.
+  - Commands are run as argument lists, NEVER through a shell string
+    (prevents command injection from target names or flags).
+  - [EDIT] The flags box is split into words with shlex. Flags that change
+    the output path (-o) are locked so files land in the right folder.
+
+9.6 Global search [NEW]
+  - One search box that greps across all output files of the project
+    (e.g. "graphql") and shows file + line.
+
+9.7 Activity log [NEW]
+  - logs/activity.log: every run with timestamp, command, exit code,
+    duration, line counts. Good for showing what you tested, and when,
+    if a program asks.
+
+
+================================================================================
+10. UI LAYOUT
+================================================================================
+Landing page
+  +-----------------------------------------------------------------+
+  | ReconHive                      [Settings] [+ New] [Import]      |
+  +-----------------------------------------------------------------+
+  | Recent projects                                                 |
+  | name        platform   last run    stages  findings  actions    |
+  | acme        H1         2h ago      4/6     2         Open Export|
+  +-----------------------------------------------------------------+
+
+Project page
+  +--------------------+--------------------------------------------+
+  | acme               |  [Stage 2: Live hosts]  Done  412 (37 new) |
+  | Overview           |  cmd: httpx -l ... [edit flags]            |
+  | Scope + tester     |  [Run] [Stop] [Re-run]                     |
+  | 1 Subdomains   Done|  +----------------------+-----------------+ |
+  | 2 Live hosts   Done|  | output table / log   | AI note (md)    | |
+  | 3 URLs      Running|  |                      | [Copy prompt]   | |
+  | 4 URL triage Pend. |  |                      | [Run w/ Claude] | |
+  | 5 Ports    Skipped |  |                      | [Reload]        | |
+  | 6 Nuclei     Pend. |  +----------------------+-----------------+ |
+  | 7 ffuf (manual)    |                                            |
+  | Findings (2)       |                                            |
+  | Report             |                                            |
+  | [Run all] [Export] |                                            |
+  +--------------------+--------------------------------------------+
+
+Theme: dark by default (with light toggle). Monospace for outputs.
+
+
+================================================================================
+11. FOLDER STRUCTURE
+================================================================================
+ReconHive/                       (the app)
+  run.sh
+  requirements.txt
+  README.md
+  app/
+    main.py                      FastAPI app + routes
+    scope.py                     scope engine
+    runner.py                    process runner, streaming, stop
+    stages/                      one file per stage (command + post-process)
+      s01_subfinder.py ... s07_ffuf.py
+    triage.py                    stage 4 URL triage
+    notes.py                     notes + file watcher
+    projects.py                  create / import / export / delete
+    static/                      index.html, app.js, style.css
+  config/
+    settings.yaml                ports, default rate, wordlist path, etc
+    keywords.yaml
+    prompts/                     01_subdomains.md ... master.md
+    report_template.md
+  tests/
+    test_scope.py, test_triage.py, test_import.py
+  projects/                      (git-ignored) all your projects
+
+projects/<name>/
+  project.json
+  logs/activity.log
+  01_subdomains/  subdomains.txt  _filtered_out.txt  new_since_last.txt
+                  history/
+  02_live_hosts/  live_hosts.txt  live_hosts.json  ...
+  03_urls/        all_urls.txt  _static_dropped.txt  ...
+  04_url_triage/  params.txt  js_files.txt  api_endpoints.txt
+                  interesting.txt  param_names.txt  by_bug_class.txt
+  05_ports/       open_ports.txt
+  06_nuclei/      nuclei_results.txt  nuclei.jsonl
+  07_content/     ffuf_<host>.json
+  ai_notes/       01_subdomains_note.md ... 07_content_note.md
+                  master_report.md
+  findings/       <id>_<slug>/finding.md  attachments/
+
+[NEW] projects/ is in .gitignore so recon data never gets pushed to GitHub
+by mistake.
+
+
+================================================================================
+12. project.json FORMAT
+================================================================================
+{
+  "schema_version": 1,
+  "name": "acme",
+  "platform": "HackerOne",
+  "program_url": "https://hackerone.com/acme",
+  "description": "No DoS. Max 10 req/s. Use X-Bug-Bounty header.",
+  "created_at": "2026-12-18T14:30:00Z",
+  "updated_at": "2026-12-18T16:02:11Z",
+  "scope": {
+    "in":  ["*.acme.com", "https://api.acme.io/v1"],
+    "out": ["*.dev.acme.com", "blog.acme.com"],
+    "treat_root_as_wildcard": false
+  },
+  "settings": {
+    "headers": {"X-Bug-Bounty": "arittro"},
+    "rate_limit": 10,
+    "port_scan_allowed": false,
+    "extra_flags": {"httpx": "", "nuclei": "-etags dos"}
+  },
+  "stages": {
+    "01_subdomains": {"status": "done", "last_run": "...", "count": 412,
+                      "new": 37, "exit_code": 0, "duration_s": 51},
+    "02_live_hosts": {"status": "pending"}
+  },
+  "triage": {"https://admin.acme.com": {"tested": true, "note": "403"}},
+  "findings": [{"id": 1, "title": "Open redirect on /login",
+                "severity": "low", "status": "testing"}]
+}
+
+
+================================================================================
+13. TECH STACK
+================================================================================
+  Launcher : Bash (run.sh)
+  Backend  : Python 3.10+, FastAPI, uvicorn
+             - asyncio subprocess for tools (stream stdout line by line)
+             - SSE (Server-Sent Events) for live logs and note updates
+               [EDIT] SSE chosen over WebSockets: simpler, one-way is enough
+             - watchdog for file changes in ai_notes/
+             - zipfile (stdlib) for import/export
+             - tldextract + idna for scope parsing
+  Frontend : One index.html + Alpine.js + Tailwind (CDN or a local copy
+             under static/ so it works offline [EDIT] prefer local copy)
+             marked.js for markdown preview
+  Storage  : Plain files + project.json. No database.
+  Tests    : pytest
+
+External tools expected on PATH
+  subfinder, httpx, katana, naabu, nuclei (ProjectDiscovery, Go)
+  gau (Go), ffuf (Go, optional), claude (optional)
+  Install line for README:
+    go install -v github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest
+    go install -v github.com/projectdiscovery/httpx/cmd/httpx@latest
+    go install -v github.com/projectdiscovery/katana/cmd/katana@latest
+    go install -v github.com/projectdiscovery/naabu/v2/cmd/naabu@latest
+    go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest
+    go install -v github.com/lc/gau/v2/cmd/gau@latest
+    go install -v github.com/ffuf/ffuf/v2@latest
+  (naabu needs libpcap-dev on Linux.)
+
+
+================================================================================
+14. BACKEND API (LOCAL ONLY)
+================================================================================
+  GET    /api/health                      tool check results
+  GET    /api/projects                    list
+  POST   /api/projects                    create
+  GET    /api/projects/{name}             project.json
+  PATCH  /api/projects/{name}             update settings / scope / triage
+  DELETE /api/projects/{name}
+  POST   /api/projects/import             multipart .zip
+  GET    /api/projects/{name}/export      returns .zip
+  POST   /api/scope/preview               parse lines, return rules/errors
+  POST   /api/projects/{name}/scope/test  {"target": "..."} -> IN/OUT + rule
+  GET    /api/projects/{name}/stages/{id}/command   preview
+  POST   /api/projects/{name}/stages/{id}/run
+  POST   /api/projects/{name}/stages/{id}/stop
+  POST   /api/projects/{name}/run-all
+  GET    /api/projects/{name}/stages/{id}/output?file=&offset=&limit=
+  GET    /api/projects/{name}/events      SSE: logs, status, note changes
+  GET    /api/projects/{name}/notes/{stage}
+  PUT    /api/projects/{name}/notes/{stage}
+  GET    /api/projects/{name}/prompt/{stage}       generated prompt text
+  POST   /api/projects/{name}/claude/{stage}       run claude -p (if enabled)
+  GET    /api/projects/{name}/search?q=
+  CRUD   /api/projects/{name}/findings[/{id}]
+
+Large outputs are paged (offset/limit) so the browser does not freeze on
+100k-line files.
+
+
+================================================================================
+15. SECURITY OF THE TOOL ITSELF [NEW]
+================================================================================
+A recon tool that runs commands is itself a target. Rules:
+  - Bind to 127.0.0.1 only. Refuse to start on 0.0.0.0 unless
+    --i-know-what-im-doing is passed.
+  - Check the Host header is 127.0.0.1/localhost (blocks DNS-rebinding
+    attacks from websites you visit while the tool is open).
+  - Random session token created at start, put in the URL that run.sh
+    opens, stored as cookie; every API call needs it. Blocks other local
+    pages from calling the API.
+  - All commands run as argument lists, no shell=True.
+  - Project names and file paths are validated; no "../" anywhere.
+  - Zip import: zip-slip protection + size limit (section 4).
+  - Output shown in the UI is HTML-escaped (tool output can contain
+    attacker-controlled text like page titles, i.e. stored XSS in your
+    own dashboard).
+  - Markdown preview is sanitized (DOMPurify).
+  - Custom headers can contain secrets: hidden by default in UI, optional
+    strip on export.
+
+
+================================================================================
+16. ROADMAP
+================================================================================
+Phase 1: Skeleton (goal: create/import/export works)
+  - run.sh with dependency check + browser open
+  - FastAPI server, landing page, create/import/export/delete
+  - Scope engine + preview + tester + unit tests
+
+Phase 2: Runner (goal: full pipeline runs end to end)
+  - Process runner with SSE streaming + Stop
+  - Stages 1, 2, 3, 5, 6 with scope filtering and post-processing
+  - Stage 4 URL triage
+  - Status badges, run all, activity log, command preview
+
+Phase 3: AI workspace (goal: smooth Claude Code loop)
+  - Note panel with autosave and two sections
+  - Prompt templates + copy button
+  - File watcher auto-refresh
+  - Optional "Run with Claude"
+  - Master report tab
+
+Phase 4: Polish
+  - Keyword highlight, live hosts table with Tested checkbox
+  - Diff on re-run (new_since_last)
+  - Findings tab + report template
+  - Global search, stage 7 ffuf, settings page
+
+Phase 5 (later / maybe): see section 18.
+
+
+================================================================================
+17. ACCEPTANCE TESTS (HOW WE KNOW IT WORKS)
+================================================================================
+Scope engine (unit tests)
+  - in *.a.com, out *.dev.a.com:  x.a.com IN, y.dev.a.com OUT, a.com OUT
+  - in a.com:                      a.com IN, www.a.com OUT (default)
+  - in https://a.com/api:          https://a.com/api/x IN, https://a.com/x OUT
+  - unknown host b.com:            OUT
+  - mixed case / trailing dot / port 443 are normalised
+Pipeline
+  - With a fake tool (script that prints known hosts, incl. out-of-scope
+    ones), no out-of-scope line reaches the next stage's input file.
+  - Stop kills the process within 5 seconds and status becomes "Error
+    (stopped)".
+  - Missing tool shows "Tool missing" and does not crash run all.
+Import / export
+  - Export then import gives identical files.
+  - A zip with "../evil" entry is rejected.
+AI notes
+  - Editing the .md file on disk updates the open browser within 2 s.
+  - "My notes" text is not lost when Claude writes its section.
+
+
+================================================================================
+18. IDEAS FOR LATER (NOT IN v1)
+================================================================================
+  - Screenshots of live hosts (gowitness) with a gallery view.
+  - Subdomain takeover check with a dedicated tool (nuclei covers basics now).
+  - JS file download + secret scan (e.g. trufflehog / custom regex).
+  - Scheduled re-runs (cron) + desktop notification on new assets.
+  - Import scope directly from a HackerOne / Bugcrowd program page or
+    their scope CSV export.
+  - Burp Suite integration: send selected URLs to Burp via proxy.
+  - Multiple tool "profiles" (light / normal / deep).
+
+
+================================================================================
+19. OPEN QUESTIONS FOR YOU
+================================================================================
+  1. Should "example.com" in scope also include its subdomains by default?
+     (I set NO, with a per-project toggle.)
+  2. Port scanning default OFF: OK, or do most of your programs allow it?
+  3. Do you want "Run with Claude" at all, or only the copy-prompt button?
+  4. Which wordlist do you use for ffuf (SecLists path)?
+  5. Do you run this on your laptop, a VPS, or both? (Changes how run.sh
+     opens the browser and whether we need an SSH tunnel note.)
+  6. Keep findings tab in v1, or move it to later?
+
+================================================================================
+End of specification. Edit anything. When ready, I can start building
+Phase 1 in the ReconHive repo.
+================================================================================

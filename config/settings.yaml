@@ -1,0 +1,14 @@
+# ReconHive global settings. Edit here or on the Settings page.
+default_rate_limit: 10          # requests per second for active tools
+http_timeout: 10                # seconds, passed to httpx / nuclei
+naabu_top_ports: 100            # 100 or 1000
+katana_depth: 3
+nuclei_severity: "medium,high,critical"
+nuclei_tags: "exposure,misconfig,takeover,cve,default-login"
+ffuf_wordlist: ""               # e.g. /usr/share/seclists/Discovery/Web-Content/raft-small-words.txt
+ffuf_match_codes: "200,204,301,302,307,401,403"
+claude_run_enabled: false       # show the "Run with Claude" button
+claude_allowed_tools: "Read,Edit,Write"
+max_import_mb: 2048             # zip import size limit
+export_large_file_mb: 50        # "exclude large files" threshold on export
+large_file_hint_mb: 2           # prompts tell Claude to grep files bigger than this

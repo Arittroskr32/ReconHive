@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReconHive</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/vendor/marked.umd.js"></script>
+<script src="/static/vendor/purify.min.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <a href="#/" class="brand"><img src="/static/favicon.svg" alt=""> ReconHive</a>
+  <span id="crumb" class="crumb"></span>
+  <span class="spacer"></span>
+  <span id="toolpill" class="pill"></span>
+  <button class="ghost" id="themeBtn" title="Toggle theme">◐</button>
+  <a href="#/settings" class="btn ghost">Settings</a>
+</header>
+<main id="app"></main>
+<div id="toast" class="toast hidden"></div>
+<div id="modal" class="modal hidden"><div class="modal-box" id="modalBox"></div></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

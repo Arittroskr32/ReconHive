@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Fake recon tools for tests. Behaviour depends on the name it is called as.
+Each fake deliberately prints some OUT-of-scope assets so tests can prove the
+scope filter works."""
+import json, os, sys, time
+
+name = os.path.basename(sys.argv[0])
+args = sys.argv[1:]
+
+
+def opt(*flags):
+    for f in flags:
+        if f in args:
+            return args[args.index(f) + 1]
+    return None
+
+
+if "-h" in args:
+    print("fake projectdiscovery tool -tech-detect")
+    sys.exit(0)
+
+out = opt("-o", "--o")
+if os.environ.get("FAKE_SLEEP") == name:
+    print("sleeping...", flush=True)
+    time.sleep(60)
+
+if name == "subfinder":
+    hosts = ["www.acme.com", "api.acme.com", "x.dev.acme.com", "evil.com", "API.acme.com"]
+    for h in hosts:
+        print(h)
+    open(out, "w").write("\n".join(hosts) + "\n")
+elif name == "httpx":
+    inp = [l.strip() for l in open(opt("-l")) if l.strip()]
+    print("input:", len(inp), file=sys.stderr)
+    with open(out, "w") as f:
+        for h in inp + ["https://notinscope.org"]:
+            url = h if "://" in h else "https://" + h
+            row = {"url": url, "status_code": 200, "title": "T " + h, "tech": ["nginx"], "webserver": "nginx",
+                   "content_length": 10, "host": "1.2.3.4"}
+            f.write(json.dumps(row) + "\n")
+            print(url)
+elif name == "gau":
+    seeds = [l.strip() for l in sys.stdin if l.strip()]
+    urls = []
+    for s in seeds:
+        urls += [f"https://www.{s}/login?next=/x", f"https://www.{s}/logo.png", f"https://x.dev.{s}/a?id=1",
+                 f"https://api.{s}/api/v1/users?id=5"]
+    open(out, "w").write("\n".join(urls) + "\n")
+elif name == "katana":
+    lst = [l.strip() for l in open(opt("-list")) if l.strip()]
+    urls = [u.rstrip("/") + "/static/app.js" for u in lst] + ["https://other.net/x"]
+    open(out, "w").write("\n".join(urls) + "\n")
+elif name == "naabu":
+    lst = [l.strip() for l in open(opt("-list")) if l.strip()]
+    open(out, "w").write("\n".join(f"{h}:8080" for h in lst) + "\nevil.com:22\n")
+elif name == "nuclei":
+    lst = [l.strip() for l in open(opt("-l")) if l.strip()]
+    with open(out, "w") as f:
+        for u in lst[:2]:
+            f.write(json.dumps({"template-id": "git-config", "type": "http", "host": u, "matched-at": u + "/.git/config",
+                                "info": {"name": "Git config", "severity": "medium"}}) + "\n")
+        f.write(json.dumps({"template-id": "x", "matched-at": "https://evil.com/", "info": {"severity": "high"}}) + "\n")
+else:
+    print("unknown fake", name, file=sys.stderr)
+    sys.exit(1)

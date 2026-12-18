@@ -1,0 +1,99 @@
+# Words highlighted in every output view (case-insensitive).
+highlight:
+  - admin
+  - api
+  - swagger
+  - openapi
+  - graphql
+  - staging
+  - stage
+  - dev
+  - test
+  - uat
+  - internal
+  - intranet
+  - debug
+  - jenkins
+  - jira
+  - confluence
+  - gitlab
+  - grafana
+  - kibana
+  - actuator
+  - phpmyadmin
+  - s3
+  - backup
+  - token
+  - secret
+  - apikey
+  - api_key
+  - password
+  - .env
+  - .git
+  - redirect=
+  - url=
+  - next=
+  - callback=
+  - file=
+  - id=
+
+# URL triage (stage 4). A URL goes into interesting.txt if its path or query
+# contains any of these.
+interesting:
+  - admin
+  - login
+  - signin
+  - sso
+  - oauth
+  - debug
+  - swagger
+  - openapi
+  - api-docs
+  - graphql
+  - actuator
+  - console
+  - dashboard
+  - upload
+  - export
+  - import
+  - backup
+  - ".env"
+  - ".git"
+  - ".bak"
+  - ".old"
+  - ".sql"
+  - ".zip"
+  - ".tar"
+  - config
+  - phpinfo
+  - server-status
+  - wp-admin
+  - jenkins
+  - internal
+  - reset
+  - token
+
+api_markers:
+  - /api/
+  - /api.
+  - /v1/
+  - /v2/
+  - /v3/
+  - /graphql
+  - /rest/
+  - /rpc
+  - /ajax/
+  - /ws/
+  - .json
+
+# Parameter names tagged by the bug class they often lead to.
+bug_classes:
+  ssrf_redirect: [url, uri, dest, destination, redirect, redirect_uri, redirect_url, return, return_url, returnto, next, continue, callback, target, link, goto, out, view, domain, feed, host, site, image_url, webhook]
+  idor: [id, uid, user, user_id, userid, account, account_id, order, order_id, invoice, profile, doc, document, number, "no", customer, member, pid, item]
+  lfi_path: [file, filename, path, page, template, folder, dir, document_root, include, inc, load, read, download, lang, locale, conf]
+  xss: [q, s, search, query, keyword, keywords, term, message, msg, comment, name, title, text, error, lang]
+  sqli: [id, sort, order, orderby, filter, where, column, category, cat, select, report, table, fields, limit]
+  rce_ssti: [cmd, exec, command, execute, ping, template, preview, code, eval, expression]
+
+# Extensions dropped from all_urls.txt (moved to _static_dropped.txt).
+static_extensions: [png, jpg, jpeg, gif, svg, webp, ico, bmp, tif, tiff, woff, woff2, ttf, otf, eot, css, mp4, mp3, avi, mov, webm, wav, flac]
