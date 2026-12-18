@@ -67,7 +67,7 @@ npm install -g @anthropic-ai/claude-code                               # optiona
 ```
 
 Tips: add API keys for subfinder in `~/.config/subfinder/provider-config.yaml` (much better results),
-run "Update nuclei templates" from Settings, and set an ffuf wordlist path (e.g. SecLists) in Settings.
+run "Update nuclei templates" from Settings, and check the ffuf wordlist path in Settings (default: SecLists `/usr/share/seclists/Discovery/Web-Content/raft-small-words.txt`, install with `sudo apt install seclists`).
 If `httpx` is reported as WRONG, the Python `httpx` CLI is shadowing ProjectDiscovery's: put `~/go/bin`
 first in your `PATH`.
 

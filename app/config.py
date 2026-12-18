@@ -23,7 +23,7 @@ DEFAULT_SETTINGS = {
     "katana_depth": 3,
     "nuclei_severity": "medium,high,critical",
     "nuclei_tags": "exposure,misconfig,takeover,cve,default-login",
-    "ffuf_wordlist": "",
+    "ffuf_wordlist": "/usr/share/seclists/Discovery/Web-Content/raft-small-words.txt",
     "ffuf_match_codes": "200,204,301,302,307,401,403",
     "claude_run_enabled": False,
     "claude_allowed_tools": "Read,Edit,Write",

@@ -5,7 +5,7 @@ naabu_top_ports: 100            # 100 or 1000
 katana_depth: 3
 nuclei_severity: "medium,high,critical"
 nuclei_tags: "exposure,misconfig,takeover,cve,default-login"
-ffuf_wordlist: ""               # e.g. /usr/share/seclists/Discovery/Web-Content/raft-small-words.txt
+ffuf_wordlist: "/usr/share/seclists/Discovery/Web-Content/raft-small-words.txt"   # change if your SecLists lives elsewhere
 ffuf_match_codes: "200,204,301,302,307,401,403"
 claude_run_enabled: false       # show the "Run with Claude" button
 claude_allowed_tools: "Read,Edit,Write"
