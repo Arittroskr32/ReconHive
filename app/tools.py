@@ -20,7 +20,7 @@ _cache: dict | None = None
 
 def _httpx_is_projectdiscovery(path: str) -> bool:
     try:
-        out = subprocess.run([path, "-h"], capture_output=True, text=True, timeout=10)
+        out = subprocess.run([path, "-h"], capture_output=True, text=True, timeout=20)
         text = (out.stdout or "") + (out.stderr or "")
         return "tech-detect" in text or "projectdiscovery" in text.lower()
     except Exception:

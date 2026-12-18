@@ -75,7 +75,12 @@ printf "%-11s %-9s %s\n" "TOOL" "STATUS" "PATH / INSTALL"
 for t in "${ORDER[@]}"; do
   p="$(command -v "$t" 2>/dev/null || true)"
   if [[ -n "$p" ]]; then
-    if [[ "$t" == "httpx" ]] && ! "$p" -h 2>&1 | grep -q -- "tech-detect"; then
+    # capture first: with pipefail, "grep -q" closing the pipe early makes the check fail
+    if [[ "$t" == "httpx" ]]; then
+      if command -v timeout >/dev/null 2>&1; then help_txt="$(timeout 20 "$p" -h 2>&1 || true)"
+      else help_txt="$("$p" -h 2>&1 || true)"; fi
+    fi
+    if [[ "$t" == "httpx" ]] && ! grep -q -- "tech-detect" <<<"$help_txt"; then
       printf "%-11s ${Y}%-9s${N} %s\n" "$t" "WRONG" "$p is not ProjectDiscovery httpx (Python httpx clash). Put ~/go/bin first in PATH."
       MISSING+=("$t"); continue
     fi
